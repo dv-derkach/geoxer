@@ -1,0 +1,10 @@
+# HTTPS для Geoxer (профиль https в compose.yaml). Caddy сам получает и продлевает
+# сертификат Let's Encrypt для GEOXER_DOMAIN (нужны DNS-запись на этот сервер
+# и открытые порты 80 и 443). С GEOXER_DOMAIN=localhost — локальный сертификат.
+{$GEOXER_DOMAIN} {
+	# Панель (nginx) проксирует /api и /map дальше на сервер API.
+	# flush_interval -1 — поток живых данных (SSE) без буферизации.
+	reverse_proxy {$GEOXER_UPSTREAM} {
+		flush_interval -1
+	}
+}

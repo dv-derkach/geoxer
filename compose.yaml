@@ -1,0 +1,128 @@
+# Geoxer одной командой: база, геокодер, API (с картой /map) и веб-панель.
+#   cp .env.example .env      — настройки (для показа: GEOXER_DEMO=true)
+#   ./deploy/init.sh          — один раз: граф дорог, тайлы карты, индекс Photon
+#   docker compose up -d --build
+#     панель    http://localhost:${GEOXER_PORT:-8000}
+#     API/карта http://localhost:${GEOXER_API_PORT:-8080}
+#   docker compose --profile https up -d   — плюс Caddy с HTTPS на GEOXER_DOMAIN
+#
+# Части можно запускать по отдельности и на разных машинах: `docker compose up -d --no-deps api`,
+# адреса соседей — в .env (DATABASE_URL, GEOXER_PHOTON_URL, GEOXER_API_URL). См. README.
+# Docker Compose на macOS — через OrbStack.
+name: geoxer
+
+services:
+  # PostgreSQL 17 + PostGIS 3. Настройки — database/postgresql.conf, бэкапы — database/backup.sh.
+  db:
+    build: ./database
+    image: geoxer-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: geoxer
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-geoxer}
+      POSTGRES_DB: geoxer
+    ports:
+      # По умолчанию база видна только этой машине; для API на другом сервере — 0.0.0.0:5432.
+      - "${GEOXER_DB_PUBLISH:-127.0.0.1:5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U geoxer -d geoxer"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  # Геокодер Photon. Индекс в томе photon, его строит deploy/init.sh.
+  photon:
+    build: ./geocoder
+    image: geoxer-photon
+    restart: unless-stopped
+    ports:
+      - "${GEOXER_PHOTON_PUBLISH:-127.0.0.1:2322}:2322"
+    volumes:
+      - photon:/photon
+
+  # Сервер Geoxer (Go): API, SSE, граф дорог, маршруты, миграции базы, карта /map/.
+  api:
+    build: ./api-server
+    image: geoxer-api
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://geoxer:${DB_PASSWORD:-geoxer}@db:5432/geoxer?sslmode=disable}
+      GEOXER_PHOTON_URL: ${GEOXER_PHOTON_URL:-http://photon:2322}
+      GEOXER_PUBLIC_URL: ${GEOXER_PUBLIC_URL:-http://localhost:8000}
+      GEOXER_GRAPH: /data/graph.bin
+      GEOXER_MAP_DIR: /data/map
+    ports:
+      - "${GEOXER_API_PORT:-8080}:8080"
+    volumes:
+      - ./data:/data
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+      photon:
+        condition: service_started
+        required: false
+
+  # Веб-панель: nginx раздаёт сборку и проксирует /api и /map на GEOXER_API_URL.
+  web:
+    build: ./web-panel
+    image: geoxer-web
+    restart: unless-stopped
+    environment:
+      GEOXER_API_URL: ${GEOXER_API_URL:-http://api:8080}
+    ports:
+      - "${GEOXER_PORT:-8000}:80"
+    extra_hosts:
+      # Для GEOXER_API_URL=http://host.docker.internal:8080 (API на этой машине вне Compose).
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      api:
+        condition: service_started
+        required: false
+
+  # HTTPS (Let's Encrypt) перед панелью: docker compose --profile https up -d.
+  caddy:
+    image: caddy:2-alpine
+    profiles: ["https"]
+    restart: unless-stopped
+    environment:
+      GEOXER_DOMAIN: ${GEOXER_DOMAIN:-localhost}
+      GEOXER_UPSTREAM: ${GEOXER_UPSTREAM:-web:80}
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      web:
+        condition: service_started
+        required: false
+
+  # Только для deploy/init.sh: временный Nominatim, из которого Photon строит индекс.
+  nominatim:
+    image: mediagis/nominatim:5.3
+    profiles: ["init"]
+    shm_size: 1g
+    environment:
+      PBF_PATH: /data/region.osm.pbf
+      NOMINATIM_PASSWORD: ${NOMINATIM_PASSWORD:-nominatim}
+      IMPORT_STYLE: full
+      FREEZE: "true"
+      THREADS: 4
+    volumes:
+      - ./data:/data
+      - nominatim:/var/lib/postgresql
+
+volumes:
+  pgdata:
+  photon:
+  nominatim:
+  caddy_data:
+  caddy_config:

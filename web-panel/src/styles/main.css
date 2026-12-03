@@ -1,0 +1,315 @@
+/* Geoxer — Tailwind CSS v4. Токены дизайна из Claude Design заданы в @theme,
+   повторяющиеся элементы интерфейса (кнопки, поля, плашки) — в слое components. */
+@import 'tailwindcss';
+
+@theme {
+  --font-sans: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-head: Manrope, Inter, system-ui, sans-serif;
+
+  --color-bg: #F4F6F9;
+  --color-ink: #0F172A;
+  --color-ink-2: #334155;
+  --color-muted: #475569;
+  --color-faint: #64748B;
+  --color-quiet: #94A3B8;
+  --color-line: #E2E8F0;
+  --color-line-2: #CBD5E1;
+  --color-soft: #F1F5F9;
+  --color-soft-2: #F8FAFC;
+  --color-board: #EEF2F6;
+
+  --color-brand: #2563EB;
+  --color-primary: #1D4ED8;
+  --color-primary-ink: #1E40AF;
+  --color-primary-dark: #1E3A8A;
+  --color-primary-soft: #EFF6FF;
+  --color-primary-100: #DBEAFE;
+  --color-primary-200: #BFDBFE;
+  --color-primary-300: #93C5FD;
+
+  --color-ok: #15803D;
+  --color-ok-dot: #16A34A;
+  --color-ok-ink: #166534;
+  --color-ok-dark: #14532D;
+  --color-ok-soft: #DCFCE7;
+  --color-ok-bg: #F0FDF4;
+  --color-ok-line: #BBF7D0;
+
+  --color-warn: #C2410C;
+  --color-warn-dot: #F97316;
+  --color-warn-ink: #9A3412;
+  --color-warn-dark: #7C2D12;
+  --color-warn-soft: #FFF7ED;
+  --color-warn-100: #FFEDD5;
+  --color-warn-line: #FED7AA;
+  --color-warn-border: #FDBA74;
+
+  --color-amber-soft: #FFFBEB;
+  --color-amber-100: #FEF3C7;
+  --color-amber-line: #FCD34D;
+  --color-amber-ring: #D97706;
+  --color-amber-ink: #92400E;
+  --color-amber-dark: #78350F;
+
+  --color-danger: #B91C1C;
+  --color-danger-ink: #991B1B;
+  --color-danger-dark: #7F1D1D;
+  --color-danger-soft: #FEF2F2;
+  --color-danger-100: #FEE2E2;
+  --color-danger-line: #FECACA;
+  --color-danger-300: #FCA5A5;
+
+  --color-violet-soft: #EDE9FE;
+  --color-violet-ink: #5B21B6;
+
+  --color-side: #0F172A;
+  --color-side-2: #1E293B;
+  --color-side-text: #CBD5E1;
+  --color-plan: #60A5FA;
+  --color-track: #1E3A8A;
+  --color-map: #E3E7EC;
+  --color-map-line: #D5DBE3;
+
+  --shadow-card: 0 8px 24px rgba(15, 23, 42, .06);
+  --shadow-chip: 0 1px 3px rgba(15, 23, 42, .15);
+  --shadow-seg: 0 1px 2px rgba(15, 23, 42, .15);
+  --shadow-pop: 0 12px 32px rgba(15, 23, 42, .16);
+  --shadow-modal: 0 24px 60px rgba(15, 23, 42, .35);
+  --shadow-menu-dark: 0 16px 40px rgba(0, 0, 0, .35);
+  --shadow-bar: 0 12px 30px rgba(15, 23, 42, .3);
+  --shadow-drag: 0 16px 32px rgba(15, 23, 42, .25);
+
+  --animate-spin: spin .9s linear infinite;
+  --animate-toast: toast-in .2s ease-out;
+  --animate-fade-in: fade-in .16s ease-out;
+  --animate-pop-in: pop-in .2s cubic-bezier(.2, .8, .3, 1);
+  --animate-tip-in: tip-in .14s ease-out;
+  @keyframes toast-in { from { transform: translateY(8px); opacity: 0; } }
+  @keyframes fade-in { from { opacity: 0; } }
+  @keyframes pop-in { from { opacity: 0; transform: translateY(10px) scale(.98); } }
+  @keyframes tip-in { from { opacity: 0; transform: translateY(4px); } }
+}
+
+@layer base {
+  html, body { height: 100%; }
+  /* Место под полосу прокрутки зарезервировано: страница не сдвигается вбок, когда полоса появляется или пропадает */
+  html { scrollbar-gutter: stable; }
+  body { @apply bg-bg font-sans text-sm text-ink antialiased; }
+  #app { min-height: 100%; }
+  /* Тонкие полосы прокрутки во всём проекте */
+  /* Firefox: только стандартные свойства. В Chrome и Safari они отключают ::-webkit-scrollbar, поэтому ниже — только для Firefox. */
+  @supports (-moz-appearance: none) {
+    * { scrollbar-width: thin; scrollbar-color: var(--color-line-2) transparent; }
+  }
+  ::-webkit-scrollbar { width: 4px; height: 4px; }
+  ::-webkit-scrollbar-track { background: transparent; }
+  ::-webkit-scrollbar-thumb { background: var(--color-line-2); border-radius: 2px; }
+  ::-webkit-scrollbar-thumb:hover { background: var(--color-quiet); }
+  a { @apply text-primary underline; }
+  a:hover { @apply text-primary-dark; }
+  button { cursor: pointer; }
+  button:disabled, button[aria-disabled='true'] { cursor: not-allowed; }
+  :focus-visible { outline: 3px solid rgb(29 78 216 / .45); outline-offset: 2px; }
+}
+
+@layer components {
+  /* ---------- Кнопки ---------- */
+  .btn {
+    @apply inline-flex h-10 items-center justify-center gap-2 whitespace-nowrap rounded-[10px] border border-line-2 bg-white px-3.5 font-semibold text-ink no-underline transition-colors hover:bg-soft-2 hover:text-ink;
+  }
+  .btn:disabled:not(.btn-primary):not(.btn-danger) { @apply border-line bg-soft-2 text-quiet; }
+  .btn-primary { @apply border-0 bg-primary px-4 text-white hover:bg-primary-ink hover:text-white disabled:bg-line-2 disabled:text-muted aria-disabled:bg-line-2 aria-disabled:text-muted; }
+  .btn-primary.busy { @apply bg-primary-300 text-white; }
+  .btn-danger { @apply border-0 bg-danger text-white hover:bg-danger-ink hover:text-white disabled:bg-danger-300; }
+  .btn-outline-danger { @apply border-danger text-danger hover:bg-danger-soft hover:text-danger; }
+  .btn-ghost { @apply border-0 bg-transparent hover:bg-soft; }
+  .btn-link { @apply h-auto border-0 bg-transparent p-0 font-semibold text-primary hover:underline; }
+  .btn-link.danger { @apply text-danger; }
+  .btn-lg { @apply h-[50px] rounded-xl text-[15px]; }
+  .btn-md { @apply h-11; }
+  .btn-sm { @apply h-9; }
+  .btn-xs { @apply h-8 rounded-lg px-2.5 text-[13px]; }
+  .btn-icon { @apply w-10 px-0; }
+  .icon-btn { @apply inline-flex size-9 flex-none items-center justify-center rounded-lg border-0 bg-transparent text-ink-2 hover:bg-soft; }
+  .icon-btn.square { @apply size-10 rounded-[10px] bg-soft text-xl; }
+
+  /* ---------- Поля ---------- */
+  .field { @apply flex flex-col gap-1.5; }
+  .field > label, .field-label { @apply font-semibold; }
+  .opt { @apply text-[13px] font-normal text-muted; }
+  .input, .select, .textarea {
+    @apply h-11 w-full rounded-[10px] border border-line-2 bg-white px-3 text-[15px] text-ink outline-none;
+  }
+  .input.lg { @apply h-12 px-3.5 text-base; }
+  .textarea { @apply h-auto min-h-16 resize-y py-2.5; }
+  .select { @apply px-2.5; }
+  .input:focus, .select:focus, .textarea:focus { @apply border-2 border-primary px-[11px]; }
+  .input.lg:focus { @apply px-[13px]; }
+  .textarea:focus { @apply py-[9px]; }
+  .input.invalid, .select.invalid { @apply border-2 border-danger px-[11px]; }
+  .input.lg.invalid { @apply px-[13px]; }
+  .input.warn { @apply border-2 border-warn px-[11px]; }
+  .input:disabled { @apply border-line bg-soft-2 text-ink-2; }
+  .hint { @apply text-[13px] leading-[1.45] font-normal text-muted; }
+  .hint.ok { @apply font-medium text-ok; }
+  .hint.err { @apply font-medium text-danger; }
+  .checkbox { @apply flex cursor-pointer items-center gap-2 text-ink-2; }
+  .checkbox input { @apply m-0 size-[18px] accent-primary; }
+
+  /* ---------- Сообщения ---------- */
+  .alert { @apply flex flex-col gap-1 rounded-xl border px-3.5 py-3 text-sm leading-[1.45]; }
+  .alert-error { @apply border-danger-line bg-danger-soft text-danger-dark; }
+  .alert-warn { @apply border-warn-line bg-warn-soft text-warn-dark; }
+  .alert-neutral { @apply border-line bg-soft text-ink-2; }
+  .alert-ok { @apply border-ok-line bg-ok-bg text-ok-dark; }
+  .alert-info { @apply border-primary-200 bg-primary-soft text-primary-dark; }
+  .note { @apply m-0 rounded-[10px] bg-soft-2 px-3 py-2.5 text-[13px] leading-[1.45] text-ink-2; }
+  .note.info { @apply bg-primary-soft text-primary-dark; }
+  .banner { @apply flex items-center gap-3 rounded-xl border px-4 py-3; }
+  .banner-ok { @apply border-ok-line bg-ok-bg text-ok-dark; }
+  .banner-warn { @apply border-warn-border bg-warn-soft; }
+  .banner-neutral { @apply border-line bg-soft; }
+  .banner-info { @apply border-primary-200 bg-primary-soft; }
+
+  /* ---------- Карточки и плашки ---------- */
+  .card { @apply rounded-2xl border border-line bg-white; }
+  .pill { @apply inline-flex h-6 items-center whitespace-nowrap rounded-full bg-soft px-2.5 text-xs font-semibold text-ink-2; }
+  .pill-primary { @apply bg-primary text-white; }
+  .pill-blue { @apply bg-primary-soft text-primary-ink; }
+  .pill-green { @apply bg-ok-soft text-ok-ink; }
+  .pill-red { @apply bg-danger-100 text-danger-ink; }
+  .pill-orange { @apply bg-warn-soft text-warn-ink; }
+  .pill-violet { @apply bg-violet-soft text-violet-ink; }
+  .pill-muted { @apply bg-soft text-muted; }
+  .pill-strike { @apply line-through; }
+  .pill-gray { @apply bg-line text-ink-2; }
+  .chip { @apply h-9 whitespace-nowrap rounded-full border border-line-2 bg-white px-3.5 font-semibold text-ink-2; }
+  .chip.active { @apply border-0 bg-ink text-white; }
+  .avatar { @apply inline-flex size-9 flex-none items-center justify-center overflow-hidden rounded-full bg-primary text-[13px] font-bold text-white; }
+  .avatar img { @apply size-full object-cover; }
+  .org-mark { @apply flex size-11 flex-none items-center justify-center overflow-hidden rounded-xl font-head font-extrabold; }
+  .org-mark img { @apply size-full object-cover; }
+
+  /* ---------- Переключатели ---------- */
+  .seg { @apply flex rounded-[10px] bg-line p-1; }
+  .seg button { @apply h-8 rounded-lg border-0 bg-transparent px-3.5 font-semibold text-ink-2; }
+  .seg button[aria-selected='true'], .seg button[aria-pressed='true'] { @apply bg-white text-ink shadow-seg; }
+  .seg.soft { @apply bg-soft; }
+  .seg.fill button { @apply inline-flex h-9 flex-1 items-center justify-center gap-2; }
+  .switch { @apply relative h-[26px] w-11 flex-none rounded-[13px] border-0 bg-line-2 p-0 transition-colors aria-checked:bg-primary; }
+  .switch::after { content: ''; @apply absolute top-[3px] left-[3px] size-5 rounded-full bg-white shadow-[0_1px_2px_rgba(0,0,0,.25)] transition-[left]; }
+  .switch[aria-checked='true']::after { @apply left-[21px]; }
+  .switch.sm { @apply h-[22px] w-10 rounded-[11px]; }
+  .switch.sm::after { @apply top-0.5 left-0.5 size-[18px]; }
+  .switch.sm[aria-checked='true']::after { @apply left-5; }
+  .tabs { @apply flex flex-wrap gap-6 border-b border-line; }
+  .tabs a, .tabs button { @apply inline-flex h-11 items-center border-0 border-b-[3px] border-transparent bg-transparent px-1 font-semibold text-muted no-underline; }
+  .tabs .active, .tabs [aria-selected='true'] { @apply border-primary font-bold text-ink; }
+  .radio-card { @apply flex cursor-pointer items-center gap-3 rounded-[10px] border border-line bg-white px-3 py-2.5; }
+  .radio-card.checked { @apply border-primary-200 bg-primary-soft; }
+  .radio-card input { @apply pointer-events-none absolute opacity-0; }
+  .radio-card:has(input:focus-visible) { outline: 3px solid rgb(29 78 216 / .45); outline-offset: 2px; }
+  .radio-dot { @apply flex size-5 flex-none items-center justify-center rounded-full border-2 border-quiet; }
+  .radio-card.checked .radio-dot { @apply border-primary; }
+  .radio-card.checked .radio-dot::after { content: ''; @apply size-2.5 rounded-full bg-primary; }
+
+  /* ---------- Таблицы ---------- */
+  .table-wrap { @apply overflow-x-auto; }
+  .table { @apply w-full border-collapse text-sm; }
+  .table th { @apply bg-soft-2 px-3.5 py-3 text-left text-[13px] font-semibold whitespace-nowrap text-muted; }
+  .table td { @apply border-t border-soft px-3.5 py-3 align-middle; }
+  .table tr.clickable { @apply cursor-pointer; }
+  .table tr.clickable:hover td { @apply bg-[#FAFBFD]; }
+
+  /* ---------- Модальные окна ---------- */
+  .backdrop { @apply animate-fade-in fixed inset-0 z-50 flex justify-center overflow-y-auto bg-ink/45 p-2 sm:p-6; }
+  .modal { @apply animate-pop-in my-auto flex w-full flex-col rounded-2xl bg-white shadow-modal; }
+  .modal-head { @apply flex items-start gap-3 px-4 pt-5 pb-2 sm:px-6; }
+  .modal-head h2 { @apply font-head text-xl font-extrabold; }
+  .modal-body { @apply flex flex-col gap-3.5 px-4 pt-3 pb-4 sm:px-6; }
+  .modal-foot { @apply flex flex-wrap items-center gap-2.5 border-t border-line px-4 pt-4 pb-5 sm:px-6; }
+  .modal-foot .right { @apply ml-auto flex flex-wrap gap-2.5; }
+
+  /* ---------- Меню, списки, прочее ---------- */
+  .menu { @apply absolute z-20 flex flex-col gap-0.5 rounded-xl border border-line bg-white p-1.5 text-left shadow-pop; }
+  .menu button, .menu a { @apply flex min-h-10 w-full items-center gap-2.5 rounded-lg border-0 bg-transparent px-3 text-left font-medium text-ink no-underline hover:bg-primary-soft; }
+  .menu .sep { @apply my-0.5 h-px bg-line; }
+  .menu .danger { @apply text-danger; }
+  .listbox { @apply m-0 list-none rounded-[10px] border border-line bg-white p-1 font-normal shadow-[0_8px_20px_rgba(15,23,42,.12)]; }
+  .listbox li { @apply flex cursor-pointer flex-col rounded-lg px-2.5 py-2 hover:bg-primary-soft aria-selected:bg-primary-soft; }
+  .listbox .t { @apply font-semibold; }
+  .listbox .s { @apply text-[13px] text-muted; }
+  .kv-row { @apply flex justify-between gap-3 border-b border-soft py-2; }
+  .kv-row > :first-child { @apply text-muted; }
+  .kv-row > :last-child { @apply text-right font-semibold; }
+  .empty { @apply flex flex-col items-center gap-2.5 px-6 py-14 text-center; }
+  .empty .ico { @apply flex size-14 items-center justify-center rounded-full bg-soft text-muted; }
+  .empty .ttl { @apply text-[17px] font-bold; }
+  .empty .txt { @apply max-w-[460px] leading-normal text-muted; }
+  .skel { @apply rounded-md bg-line; }
+  .progress { @apply block h-1.5 overflow-hidden rounded-[3px] bg-line; }
+  .progress > span { @apply block h-full bg-primary; }
+  .page-head { @apply flex flex-wrap items-center gap-x-4 gap-y-3; }
+  .page-title { @apply font-head text-2xl font-extrabold; }
+  .stat { @apply flex flex-col gap-0.5 rounded-[10px] bg-soft p-2.5; }
+  .stat span { @apply text-xs text-muted; }
+  .stat b { @apply text-[17px]; }
+  .stat.warn { @apply bg-warn-soft; }
+  .stat.warn span, .stat.warn b { @apply text-warn-ink; }
+  .stat.ok { @apply bg-ok-bg; }
+  .stat.ok span, .stat.ok b { @apply text-ok-ink; }
+  .stat.dim b { @apply text-faint; }
+  .stop-row { @apply flex cursor-pointer items-center gap-3 border-b border-soft py-2.5 last:border-b-0; }
+  .stop-row.next { @apply -mx-2.5 rounded-[10px] border-b-0 bg-primary-soft p-2.5; }
+  .kpi { @apply flex flex-col gap-1 rounded-2xl border border-line bg-white px-4 py-3.5; }
+  .kpi > :first-child { @apply text-muted; }
+  .kpi.warn > :first-child, .kpi.warn .kpi-v { @apply text-warn-ink; }
+  .kpi-v { @apply font-head text-2xl font-extrabold; }
+  .kpi-v small { @apply text-base font-bold text-muted; }
+
+  /* ---------- Карта (элементы создаёт MapBox вне шаблонов Vue) ---------- */
+  .mapbox .maplibregl-ctrl-attrib { @apply text-[11px]; }
+  .mk-emp { @apply flex size-[38px] cursor-pointer items-center justify-center rounded-full border-[3px] border-white font-sans text-xs font-bold text-white shadow-[0_2px_6px_rgba(15,23,42,.35)] transition-opacity; }
+  .mk-emp.sel { box-shadow: 0 0 0 8px rgb(29 78 216 / .22), 0 2px 6px rgb(15 23 42 / .35); }
+  .mk-emp.dim { @apply opacity-35; }
+  .mk-base { @apply flex size-[30px] items-center justify-center rounded-lg border-2 border-white bg-ink font-sans text-[13px] font-bold text-white shadow-[0_2px_6px_rgba(15,23,42,.35)]; }
+  .mk-stop { @apply flex size-7 cursor-pointer items-center justify-center rounded-full border-2 border-primary bg-white font-sans text-xs font-bold text-primary shadow-[0_1px_3px_rgba(15,23,42,.3)]; }
+  .mk-stop.done { @apply border-white bg-ok text-white; }
+  .mk-stop.failed { @apply border-white bg-danger text-white; }
+  .mk-stop.next { @apply border-white bg-primary text-white; }
+  .mk-stop.late { @apply border-warn text-warn; }
+  .mk-stop.stale { @apply border-quiet text-faint; }
+  .mk-stop.new { @apply border-dashed border-warn-dot bg-warn-soft text-warn-ink; }
+  .mk-pin { @apply h-10 w-[30px] cursor-grab; }
+  .mk-pin svg { @apply block drop-shadow-[0_2px_3px_rgba(15,23,42,.35)]; }
+  .mk-pos { @apply size-[18px] rounded-full border-[3px] border-white bg-track shadow-[0_0_0_6px_rgba(30,58,138,.2)]; }
+  .mk-pos.gray { @apply bg-faint shadow-[0_0_0_6px_rgba(100,116,139,.2)]; }
+  .mk-start { @apply size-4 rounded-full border-4 border-ink bg-white; }
+  .mk-order { @apply size-3.5 rounded-full border-2 border-white bg-warn shadow-[0_1px_3px_rgba(15,23,42,.4)]; }
+  .mk-order.assigned { @apply bg-primary; }
+  .map-zoom { @apply absolute right-3.5 bottom-3.5 z-[2] flex flex-col overflow-hidden rounded-[10px] shadow-[0_1px_3px_rgba(15,23,42,.2)]; }
+  .map-zoom button { @apply size-11 border-0 bg-white text-[22px] text-ink; }
+  .map-zoom button + button { @apply border-t border-line; }
+  .map-chip { @apply inline-flex items-center gap-2 rounded-full bg-white px-3 py-[7px] font-semibold shadow-chip; }
+  .map-note { @apply absolute bottom-2.5 left-2.5 z-[2] rounded-full bg-white/95 px-2.5 py-1 text-xs font-semibold text-ink-2; }
+}
+
+@layer components {
+  .strike { @apply text-faint line-through; }
+}
+
+/* Подсказка у маркера на карте (стили MapLibre подключены без слоя, поэтому и здесь без слоя) */
+.gx-tip .maplibregl-popup-content { padding: 10px 12px; border-radius: 10px; box-shadow: var(--shadow-pop); animation: var(--animate-tip-in); }
+
+/* Без анимаций для тех, кто отключил их в системе */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 1ms !important; transition-duration: 1ms !important; }
+}
+.gx-tip { pointer-events: none; z-index: 10; }
+
+/* Доска «Распределение» */
+@layer components {
+  .board { scrollbar-width: thin; scrollbar-color: var(--color-line-2) transparent; }
+  .board-col > div { scrollbar-width: thin; scrollbar-color: var(--color-line-2) transparent; }
+  .board-count { @apply inline-flex h-6 min-w-6 flex-none items-center justify-center rounded-full bg-soft px-2 text-xs font-bold text-ink-2 tabular-nums; }
+}

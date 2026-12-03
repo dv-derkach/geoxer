@@ -1,0 +1,1418 @@
+openapi: 3.1.0
+info:
+  title: Geoxer API (веб-панель и мобильное приложение)
+  version: 0.3.0
+  description: |
+    Общий контракт Geoxer. Его реализует сервер `api-server` (Go) из репозитория `geoxer`,
+    им пользуются веб-панель (`web-panel`, тот же репозиторий) и мобильное приложение
+    (отдельный репозиторий `geoxer-app`). Панель ходит только по относительному пути `/api`,
+    приложение — по полному адресу сервера.
+
+    Мобильное приложение (тег `app`): вход — `POST /auth/login` с `"client": "app"`, в ответе
+    `token`; дальше заголовок `Authorization: Bearer <token>` вместо cookie. На `/api` и `/map/`
+    у сервера включён CORS (без cookie). Пути `/app/…` доступны только участнику с ролью
+    «Сотрудник» и только для его собственных смен.
+
+    Общие правила:
+    - JSON, поля в camelCase.
+    - Сессия — HttpOnly cookie `geoxer_sid` (SameSite=Lax). Логин даёт cookie, все остальные
+      запросы её передают. Нет cookie или она устарела — `401 unauthenticated`.
+    - Даты — `YYYY-MM-DD` в часовом поясе организации; время суток — `HH:MM`;
+      моменты времени — RFC 3339 (UTC).
+    - Ошибки: `{ "error": { "code": "...", "message": "текст для человека", "details": {...} } }`.
+      Если ошибка относится к полю формы, `details.field` — имя поля.
+    - Роли: `owner` (владелец) > `admin` > `operator` > `analyst` > `employee`.
+      Сотрудник (`employee`) работает только в мобильном приложении, в панель не допускается.
+servers:
+  - url: /api
+
+tags:
+  - name: auth
+  - name: registrations
+  - name: invitations
+  - name: me
+  - name: orgs
+  - name: bases
+  - name: members
+  - name: geocode
+  - name: orders
+  - name: shifts
+  - name: live
+  - name: app
+    description: API мобильного приложения сотрудника (Bearer-токен)
+
+paths:
+  /server:
+    get:
+      tags: [auth]
+      summary: Сведения о сервере (адрес для экрана входа, список городов)
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: { type: string, example: Geoxer }
+                  version: { type: string }
+                  host: { type: string, example: geo.sevpochta.ru }
+                  time: { type: string, format: date-time }
+                  cities:
+                    type: array
+                    description: Города России для настройки организации
+                    items: { $ref: '#/components/schemas/City' }
+
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Вход по email и паролю
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email }
+                password: { type: string }
+                remember: { type: boolean, description: 'false — cookie до закрытия браузера' }
+                client: { type: string, enum: [panel, app], description: '`app` — вход мобильного приложения: вместо cookie в ответе `token`' }
+      responses:
+        '200':
+          description: Вход выполнен, установлена cookie `geoxer_sid` (для `client=app` — выдан `token`)
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: '#/components/schemas/Session' }
+                  - type: object
+                    properties:
+                      token: { type: string, description: 'Только для `client=app`: токен для `Authorization: Bearer`' }
+        '401':
+          description: '`invalid_credentials`, `details.attemptsLeft` — сколько попыток до блокировки'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+        '423':
+          description: '`locked` — временная блокировка, `details.retryAfterSec`'
+          content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Выход
+      responses: { '204': { description: Сессия завершена } }
+
+  /auth/session:
+    get:
+      tags: [auth]
+      summary: Текущий пользователь и его организации
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Session' } } } }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /auth/password-reset:
+    post:
+      tags: [auth]
+      summary: Прислать ссылку для сброса пароля (ответ одинаковый, есть ли такой email или нет)
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [email], properties: { email: { type: string } } } } }
+      responses:
+        '202':
+          description: Письмо отправлено, если учётная запись есть. Ссылка действует 1 час.
+          content: { application/json: { schema: { type: object, properties: { email: { type: string }, resendAfterSec: { type: integer, example: 45 } } } } }
+
+  /auth/password-reset/{token}:
+    parameters: [{ $ref: '#/components/parameters/Token' }]
+    get:
+      tags: [auth]
+      summary: Проверить ссылку сброса
+      security: []
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { email: { type: string }, server: { type: string } } } } } }
+        '404': { description: '`link_invalid` — ссылка не существует или заменена новой' }
+        '410': { description: '`link_expired` или `link_used`' }
+    post:
+      tags: [auth]
+      summary: Задать новый пароль. Завершает все сессии пользователя.
+      security: []
+      requestBody:
+        required: true
+        content: { application/json: { schema: { type: object, required: [password], properties: { password: { type: string, minLength: 8 } } } } }
+      responses:
+        '204': { description: Пароль изменён }
+        '404': { description: '`link_invalid`' }
+        '410': { description: '`link_expired` или `link_used`' }
+        '422': { description: '`password_weak`' }
+
+  /registrations/check-name:
+    get:
+      tags: [registrations]
+      summary: Свободно ли название организации
+      security: []
+      parameters: [{ name: name, in: query, required: true, schema: { type: string } }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { name: { type: string }, available: { type: boolean } } } } } }
+
+  /registrations:
+    post:
+      tags: [registrations]
+      summary: Заявка на регистрацию организации — письмо с подтверждением (24 часа)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [orgName, email], properties: { orgName: { type: string }, email: { type: string } } }
+      responses:
+        '202': { description: Письмо отправлено, content: { application/json: { schema: { type: object, properties: { email: { type: string }, resendAfterSec: { type: integer } } } } } }
+        '409': { description: '`name_taken`' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /registrations/{token}:
+    parameters: [{ $ref: '#/components/parameters/Token' }]
+    get:
+      tags: [registrations]
+      summary: Данные заявки по ссылке из письма
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  orgName: { type: string }
+                  email: { type: string }
+                  accountExists: { type: boolean, description: 'true — имя и пароль не спрашиваем' }
+                  memberships: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: '#/components/schemas/Role' } } } }
+        '404': { description: '`link_invalid`' }
+        '410': { description: '`link_expired` или `link_used`' }
+    post:
+      tags: [registrations]
+      summary: Подтвердить и создать организацию (и учётную запись, если email новый). Выполняет вход.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { type: string }, password: { type: string, minLength: 8 } } }
+      responses:
+        '201': { description: Создано, content: { application/json: { schema: { type: object, properties: { org: { $ref: '#/components/schemas/OrgBrief' }, user: { $ref: '#/components/schemas/Me' } } } } } }
+        '409': { description: '`name_taken` — пока подтверждали, название заняли' }
+        '410': { description: '`link_expired` или `link_used`' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /invitations/{token}:
+    parameters: [{ $ref: '#/components/parameters/Token' }]
+    get:
+      tags: [invitations]
+      summary: Приглашение по ссылке из письма
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org: { $ref: '#/components/schemas/OrgBrief' }
+                  inviter: { type: string }
+                  role: { $ref: '#/components/schemas/Role' }
+                  email: { type: string }
+                  accountExists: { type: boolean }
+                  server: { type: string, description: 'адрес сервера без схемы — для показа' }
+                  serverUrl: { type: string, description: 'полный адрес сервера (со схемой) — для диплинка geoxer:// в мобильное приложение' }
+                  memberships: { type: array, items: { type: object, properties: { name: { type: string }, role: { $ref: '#/components/schemas/Role' } } } }
+        '404': { description: '`invite_invalid`' }
+        '410': { description: '`invite_expired` (7 дней) или `invite_revoked` (принято или отозвано)' }
+
+  /invitations/{token}/accept:
+    parameters: [{ $ref: '#/components/parameters/Token' }]
+    post:
+      tags: [invitations]
+      summary: Принять приглашение. Для ролей панели выполняет вход.
+      security: []
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { name: { type: string }, password: { type: string, minLength: 8 }, client: { type: string, enum: [panel, app] } } }
+      responses:
+        '200':
+          description: Принято
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  org: { $ref: '#/components/schemas/OrgBrief' }
+                  role: { $ref: '#/components/schemas/Role' }
+                  panelAccess: { type: boolean }
+                  email: { type: string }
+                  server: { type: string }
+                  serverUrl: { type: string, description: 'полный адрес сервера для приложения' }
+                  token: { type: string, description: 'Только для `client=app`: токен приложения' }
+        '410': { description: '`invite_expired` или `invite_revoked`' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /me:
+    get:
+      tags: [me]
+      summary: Профиль (общий для всех организаций сервера)
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } } }
+    patch:
+      tags: [me]
+      summary: Изменить имя или фото
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                photo: { type: [string, 'null'], description: 'data:image/png|jpeg;base64,… до 5 МБ; null — удалить' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /me/password:
+    post:
+      tags: [me]
+      summary: Сменить пароль. Завершает остальные сессии, в том числе в приложении.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [currentPassword, newPassword], properties: { currentPassword: { type: string }, newPassword: { type: string, minLength: 8 } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Me' } } } }
+        '422': { description: '`wrong_password` или `password_weak`' }
+
+  /orgs/{orgId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [orgs]
+      summary: Организация с настройками и правами текущего пользователя
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Org' } } } }
+        '403': { description: '`not_member` или `panel_forbidden` (роль «Сотрудник»)' }
+    patch:
+      tags: [orgs]
+      summary: Изменить настройки (владелец, администратор). Передаются только изменённые разделы.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                city: { type: string, example: Оренбург, description: 'Город из списка /server; часовой пояс сервер берёт из города' }
+                logo: { type: [string, 'null'], description: 'data:image/png|jpeg;base64,… до 2 МБ' }
+                defaults: { $ref: '#/components/schemas/Work' }
+                tracking: { $ref: '#/components/schemas/TrackingSettings' }
+                alerts: { $ref: '#/components/schemas/AlertSettings' }
+                notifications: { $ref: '#/components/schemas/NotificationSettings' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Org' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: '`validation`, `details.errors` — список `{field, message}`' }
+    delete:
+      tags: [orgs]
+      summary: Удалить организацию (только владелец)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [confirmName, password], properties: { confirmName: { type: string }, password: { type: string } } }
+      responses:
+        '204': { description: Удалено }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: '`validation` (название не совпало) или `wrong_password`' }
+
+  /orgs/{orgId}/deletion-impact:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [orgs]
+      summary: Что удалится вместе с организацией
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { orders: { type: integer }, bases: { type: integer }, members: { type: integer }, trackRetentionDays: { type: integer } } } } } }
+
+  /orgs/{orgId}/bases:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [bases]
+      summary: Базы организации
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/Base' } } } } } } } }
+    post:
+      tags: [bases]
+      summary: Добавить базу (номер присваивается сам)
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BaseInput' } } } }
+      responses:
+        '201': { description: Создано, content: { application/json: { schema: { $ref: '#/components/schemas/Base' } } } }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /orgs/{orgId}/bases/{baseId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: baseId, in: path, required: true, schema: { type: string } }]
+    patch:
+      tags: [bases]
+      summary: Изменить базу. Сегодняшние маршруты перестраиваются.
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/BaseInput' } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Base' } } } } }
+    delete:
+      tags: [bases]
+      summary: Удалить базу
+      requestBody:
+        content:
+          application/json:
+            schema: { type: object, properties: { replacement: { type: string, description: 'id другой базы или "free"; обязательно, если база указана у сотрудников' } } }
+      responses:
+        '204': { description: Удалено }
+        '409': { description: '`base_in_use`, `details.usedBy` — у кого указана' }
+
+  /orgs/{orgId}/members:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [members]
+      summary: Участники и ожидающие приглашения
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/Member' } }
+                  invitations: { type: array, items: { $ref: '#/components/schemas/Invitation' } }
+
+  /orgs/{orgId}/members/{userId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/UserId' }]
+    patch:
+      tags: [members]
+      summary: Изменить роль и рабочие настройки (только ролям ниже своей)
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { role: { $ref: '#/components/schemas/Role' }, work: { $ref: '#/components/schemas/Work' } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Member' } } } }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [members]
+      summary: Исключить из организации. Незавершённые заказы возвращаются в «Без исполнителя».
+      responses: { '204': { description: Исключён } }
+
+  /orgs/{orgId}/members/{userId}/password-reset:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/UserId' }]
+    post:
+      tags: [members]
+      summary: Отправить участнику ссылку для сброса пароля (сам пароль администратор не видит и не задаёт)
+      responses:
+        '202': { description: Отправлено, content: { application/json: { schema: { type: object, properties: { email: { type: string }, expiresInMin: { type: integer } } } } } }
+
+  /orgs/{orgId}/invitations:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    post:
+      tags: [members]
+      summary: Пригласить по email (ссылка действует 7 дней)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email]
+              properties:
+                email: { type: string }
+                role: { $ref: '#/components/schemas/Role' }
+                work: { $ref: '#/components/schemas/Work' }
+      responses:
+        '201': { description: Отправлено, content: { application/json: { schema: { $ref: '#/components/schemas/Invitation' } } } }
+        '409': { description: '`already_member`' }
+
+  /orgs/{orgId}/invitations/{invId}/resend:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: invId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [members]
+      summary: Отправить приглашение ещё раз (старая ссылка перестаёт работать)
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Invitation' } } } } }
+
+  /orgs/{orgId}/invitations/{invId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: invId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [members]
+      summary: Отозвать приглашение
+      responses: { '204': { description: Отозвано } }
+
+  /geocode:
+    get:
+      tags: [geocode]
+      summary: Подсказки адреса
+      parameters: [{ name: q, in: query, required: true, schema: { type: string } }]
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { items: { type: array, items: { $ref: '#/components/schemas/GeoResult' } } } } } } } }
+
+  /geocode/reverse:
+    get:
+      tags: [geocode]
+      summary: Адрес по координатам
+      parameters:
+        - { name: lat, in: query, required: true, schema: { type: number } }
+        - { name: lng, in: query, required: true, schema: { type: number } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { type: object, properties: { item: { oneOf: [{ $ref: '#/components/schemas/GeoResult' }, { type: 'null' }] } } } } } } }
+
+  /orgs/{orgId}/orders:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [orders]
+      summary: Заказы на день
+      parameters:
+        - { $ref: '#/components/parameters/Date' }
+        - { name: q, in: query, schema: { type: string }, description: 'Адрес или номер заказа' }
+        - { name: status, in: query, schema: { type: string }, description: 'Через запятую: created,assigned,enroute,done,failed,cancelled' }
+        - { name: allDays, in: query, schema: { type: boolean }, description: 'Искать за все дни (вместе с q)' }
+        - { name: shift, in: query, schema: { type: string }, description: '`none` — только без смены, иначе id смены' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  counts: { type: object, additionalProperties: { type: integer }, description: 'all, created, assigned, enroute, done, failed, cancelled' }
+                  items: { type: array, items: { $ref: '#/components/schemas/Order' } }
+    post:
+      tags: [orders]
+      summary: Создать заказ. С shiftId — сразу в смену (в конец, маршрут смены помечается устаревшим).
+      requestBody: { required: true, content: { application/json: { schema: { $ref: '#/components/schemas/OrderInput' } } } }
+      responses:
+        '201': { description: Создан, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /orgs/{orgId}/orders/{orderId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: orderId, in: path, required: true, schema: { type: string } }]
+    get:
+      tags: [orders]
+      summary: Заказ с историей
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } } }
+    patch:
+      tags: [orders]
+      summary: 'Изменить заказ или перенести в другую смену (shiftId; null — «Без смены»). Маршрут не пересчитывается: смена помечается «Маршрут устарел».'
+      requestBody: { content: { application/json: { schema: { $ref: '#/components/schemas/OrderInput' } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } }
+        '409': { description: '`order_closed` — выполнен, не выполнен или отменён; `order_in_service` — сотрудник уже на точке; `date_mismatch` — смена на другой день; `shift_closed` — смена завершена или отменена' }
+
+  /orgs/{orgId}/orders/{orderId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: orderId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [orders]
+      summary: Отменить заказ (необратимо)
+      requestBody: { content: { application/json: { schema: { type: object, properties: { reason: { type: [string, 'null'] } } } } } }
+      responses: { '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Order' } } } } }
+
+  /orgs/{orgId}/shifts:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [shifts]
+      summary: Смены на день (раздел «Смены»)
+      parameters:
+        - { $ref: '#/components/parameters/Date' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  date: { type: string, format: date }
+                  counts: { type: object, additionalProperties: { type: integer }, description: 'all, draft, ready, active, done, cancelled' }
+                  kpis:
+                    type: object
+                    properties:
+                      shifts: { type: integer, description: 'Без отменённых' }
+                      draft: { type: integer }
+                      ready: { type: integer }
+                      active: { type: integer }
+                      done: { type: integer }
+                      ordersDone: { type: integer }
+                      ordersTotal: { type: integer }
+                      withoutShift: { type: integer, description: 'Заказы дня без смены' }
+                      lateForecast: { type: integer }
+                      lateShifts: { type: integer }
+                  items: { type: array, items: { $ref: '#/components/schemas/ShiftListItem' } }
+    post:
+      tags: [shifts]
+      summary: 'Создать смену (черновик). Параметры, не переданные явно, берутся из профиля исполнителя (или из настроек организации).'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ShiftParams'
+                - type: object
+                  properties:
+                    date: { type: string, format: date }
+                    name: { type: [string, 'null'], description: 'Необязательное название' }
+                    userId: { type: [string, 'null'], description: 'Исполнитель; можно назначить позже' }
+      responses:
+        '201': { description: Создана, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`shift_overlap` — у сотрудника уже есть смена, пересекающаяся по времени' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /orgs/{orgId}/shifts/{shiftId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    get:
+      tags: [shifts]
+      summary: 'Страница смены: параметры, заказы, план, путь, время прибытия'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '404': { description: '`not_found`' }
+    patch:
+      tags: [shifts]
+      summary: 'Название, дата (только у пустой и не начатой смены) и параметры. Изменение параметров помечает маршрут устаревшим.'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/ShiftParams'
+                - type: object
+                  properties:
+                    name: { type: [string, 'null'] }
+                    date: { type: string, format: date }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`shift_closed`, `shift_started` (дату и начало маршрута идущей смены не меняют), `shift_has_orders`, `shift_overlap`' }
+    delete:
+      tags: [shifts]
+      summary: Удалить черновик. Его заказы возвращаются в «Без смены».
+      responses:
+        '204': { description: Удалена }
+        '409': { description: '`bad_status` — удалить можно только черновик' }
+
+  /orgs/{orgId}/shifts/{shiftId}/assignees:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    get:
+      tags: [shifts]
+      summary: Кандидаты в исполнители с их другими сменами в этот день
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        userId: { type: string }
+                        name: { type: string }
+                        initials: { type: string }
+                        photo: { type: [string, 'null'] }
+                        work: { $ref: '#/components/schemas/Work' }
+                        shifts: { type: array, items: { type: object, properties: { id: { type: string }, number: { type: integer }, from: { type: string }, to: { type: string }, status: { $ref: '#/components/schemas/ShiftStatus' } } } }
+                        conflict: { type: [object, 'null'], description: 'Пересекающаяся по времени смена — назначить нельзя', properties: { id: { type: string }, number: { type: integer }, from: { type: string }, to: { type: string } } }
+
+  /orgs/{orgId}/shifts/{shiftId}/assignee:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    put:
+      tags: [shifts]
+      summary: 'Назначить, сменить или снять исполнителя. Снятие у «К выполнению» возвращает смену в черновик; у идущей смены исполнителя можно только сменить.'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                userId: { type: [string, 'null'] }
+                applyProfile: { type: boolean, description: 'Подставить время, начало и конец из профиля сотрудника' }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`shift_overlap`, `shift_started`, `shift_closed`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/orders:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [shifts]
+      summary: 'Добавить заказы того же дня. Встают в конец, маршрут помечается устаревшим. Проверяются все заказы до изменений.'
+      requestBody: { required: true, content: { application/json: { schema: { type: object, required: [orderIds], properties: { orderIds: { type: array, items: { type: string } } } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`date_mismatch`, `order_closed`, `shift_closed`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/orders/{orderId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }, { name: orderId, in: path, required: true, schema: { type: string } }]
+    delete:
+      tags: [shifts]
+      summary: Убрать заказ из смены в «Без смены»
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`order_closed`, `order_in_service`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/calculate:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [shifts]
+      summary: 'Рассчитать оптимальный маршрут смены (идущей — от текущей точки, выполненные не трогаются). dryRun — только «было/станет».'
+      requestBody: { content: { application/json: { schema: { type: object, properties: { dryRun: { type: boolean } } } } } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  remainingBeforeM: { type: integer }
+                  remainingAfterM: { type: integer }
+                  lateBefore: { type: integer }
+                  lateAfter: { type: integer }
+                  positionAt: { type: [string, 'null'], format: date-time }
+                  applied: { type: boolean }
+                  rows:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        orderId: { type: string }
+                        number: { type: integer }
+                        address: { type: string }
+                        windowFrom: { type: [string, 'null'] }
+                        windowTo: { type: [string, 'null'] }
+                        exact: { type: boolean }
+                        isNew: { type: boolean, description: 'Не был в прошлом расчёте' }
+                        seqBefore: { type: [integer, 'null'] }
+                        seqAfter: { type: integer }
+                        etaBefore: { type: [string, 'null'] }
+                        etaAfter: { type: string }
+                        lateBeforeMin: { type: integer }
+                        lateAfterMin: { type: integer }
+        '409': { description: '`no_orders`, `position_unknown` (нет связи), `shift_closed`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/send:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [shifts]
+      summary: 'Черновик → «К выполнению»: смена появляется у сотрудника в приложении. Нерассчитанный или устаревший маршрут рассчитывается автоматически.'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { allOf: [{ $ref: '#/components/schemas/ShiftDetail' }, { type: object, properties: { autoCalculated: { type: boolean } } }] } } } }
+        '409': { description: '`bad_status`, `no_assignee`, `no_orders`, `shift_overlap`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/return:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [shifts]
+      summary: '«К выполнению» → черновик (до начала смены)'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`bad_status`' }
+
+  /orgs/{orgId}/shifts/{shiftId}/cancel:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [shifts]
+      summary: 'Отменить черновик или «К выполнению». Незакрытые заказы возвращаются в «Без смены».'
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/ShiftDetail' } } } }
+        '409': { description: '`bad_status` — идущую смену завершает сотрудник' }
+
+  /orgs/{orgId}/shifts/{shiftId}/deviations/{devId}/ack:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }, { name: devId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [shifts]
+      summary: Скрыть плашку отклонения («Понятно»)
+      responses: { '204': { description: OK } }
+
+  /orgs/{orgId}/live:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [live]
+      summary: Снимок живой карты (то же, что первое событие потока) и базы
+      responses: { '200': { description: OK, content: { application/json: { schema: { allOf: [{ $ref: '#/components/schemas/LiveSnapshot' }, { type: object, properties: { bases: { type: array, items: { $ref: '#/components/schemas/Base' } } } }] } } } } }
+
+  /orgs/{orgId}/live/stream:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }]
+    get:
+      tags: [live]
+      summary: Поток событий (Server-Sent Events)
+      description: |
+        `text/event-stream`. События:
+        - `live` — `LiveSnapshot`, примерно раз в секунду: только идущие смены (статус «Идёт»).
+        - `alert` — `Alert`: ушёл с маршрута, прогноз опоздания, заказ не выполнен, смена закрыта автоматически
+          (приходят только включённые в настройках уведомлений).
+        - `changed` — `{ scope: orders|routes|members|org|bases, deleted?: true }`: панели перечитывают данные (`routes` — смены).
+        - `route_updated` — `{ shiftId }`: смена изменилась (состав, исполнитель, параметры, расчёт маршрута).
+        Комментарий `: ping` раз в 20 секунд. При обрыве браузер переподключается сам (`retry: 3000`).
+      responses:
+        '200': { description: Поток открыт, content: { text/event-stream: { schema: { type: string } } } }
+
+  /orgs/{orgId}/alerts/{alertId}/ack:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { name: alertId, in: path, required: true, schema: { type: string } }]
+    post:
+      tags: [live]
+      summary: Отметить уведомление прочитанным
+      responses: { '204': { description: OK } }
+
+  # ── Мобильное приложение сотрудника ────────────────────────────────────────
+  /app/shifts:
+    get:
+      tags: [app]
+      summary: Мои смены во всех организациях (к выполнению, идущие, завершённые сегодня)
+      security: [{ bearer: [] }]
+      parameters:
+        - { name: date, in: query, required: false, schema: { type: string, format: date }, description: 'С какого дня; по умолчанию — сегодня по поясу организации' }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: { type: array, items: { $ref: '#/components/schemas/AppShiftBrief' } }
+                  notices:
+                    type: array
+                    description: Смены, закрытые сервером автоматически за последние сутки (плашка на главном экране)
+                    items:
+                      type: object
+                      properties:
+                        kind: { type: string, enum: [autoclosed] }
+                        shiftId: { type: string }
+                        orgId: { type: string }
+                        orgName: { type: string }
+                        number: { type: integer }
+                        date: { type: string, format: date }
+                        endedAt: { type: [string, 'null'], format: date-time }
+                  serverTime: { type: string, format: date-time, description: 'Часы сервера (в демо — виртуальные)' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    get:
+      tags: [app]
+      summary: Смена для приложения — точки по порядку, линия маршрута по дорогам, время прибытия
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AppShift' } } } }
+        '403': { description: '`not_member`' }
+        '404': { description: '`org_not_found` / `not_found` — нет смены или она не этого сотрудника' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}/start:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [app]
+      summary: Начать смену (только «К выполнению» и только в её день)
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lat, lng]
+              properties:
+                lat: { type: number }
+                lng: { type: number }
+                at: { type: string, format: date-time, description: 'Когда нажали (если запрос ушёл позже, без сети)' }
+      responses:
+        '200': { description: Смена идёт, content: { application/json: { schema: { $ref: '#/components/schemas/AppShift' } } } }
+        '409': { description: '`bad_status`, `not_today`, `shift_active` — уже идёт другая смена' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}/points:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [app]
+      summary: Точки пути пачкой (в том числе накопленные без сети)
+      description: Точки из будущего и с неверными координатами отбрасываются. Порядок не важен — сервер сортирует по времени.
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                points:
+                  type: array
+                  items:
+                    type: object
+                    required: [t, lat, lng]
+                    properties:
+                      t: { type: string, format: date-time }
+                      lat: { type: number }
+                      lng: { type: number }
+      responses:
+        '200':
+          description: Принято
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+                  shift: { $ref: '#/components/schemas/AppShift' }
+        '409': { description: '`bad_status` — смена не идёт' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}/orders/{orderId}/complete:
+    parameters:
+      - { $ref: '#/components/parameters/OrgId' }
+      - { $ref: '#/components/parameters/ShiftId' }
+      - { name: orderId, in: path, required: true, schema: { type: string } }
+    post:
+      tags: [app]
+      summary: Отметить заказ выполненным или не выполненным
+      security: [{ bearer: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [done]
+              properties:
+                done: { type: boolean }
+                reason: { type: string, description: 'Обязательна при `done: false`' }
+                comment: { type: string }
+                photo: { type: string, description: 'data:image/(png|jpeg|webp);base64,…' }
+                at: { type: string, format: date-time }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AppShift' } } } }
+        '404': { description: '`not_found` — заказа нет в этой смене' }
+        '409': { description: '`bad_status`, `order_closed`' }
+        '422': { $ref: '#/components/responses/Validation' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}/recalculate:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [app]
+      summary: Пересчитать маршрут от текущей точки
+      security: [{ bearer: [] }]
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AppShift' } } } }
+        '409': { description: '`bad_status`' }
+
+  /app/orgs/{orgId}/shifts/{shiftId}/finish:
+    parameters: [{ $ref: '#/components/parameters/OrgId' }, { $ref: '#/components/parameters/ShiftId' }]
+    post:
+      tags: [app]
+      summary: Завершить смену (повторный вызов для завершённой — не ошибка)
+      security: [{ bearer: [] }]
+      requestBody:
+        content: { application/json: { schema: { type: object, properties: { at: { type: string, format: date-time } } } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/AppShift' } } } }
+        '409': { description: '`bad_status`' }
+
+components:
+  securitySchemes:
+    cookie:
+      type: apiKey
+      in: cookie
+      name: geoxer_sid
+    bearer:
+      type: http
+      scheme: bearer
+      description: Токен мобильного приложения из `POST /auth/login` с `client=app`
+  parameters:
+    OrgId: { name: orgId, in: path, required: true, schema: { type: string } }
+    UserId: { name: userId, in: path, required: true, schema: { type: string } }
+    ShiftId: { name: shiftId, in: path, required: true, schema: { type: string } }
+    Token: { name: token, in: path, required: true, schema: { type: string } }
+    Date: { name: date, in: query, required: false, schema: { type: string, format: date }, description: 'По умолчанию — сегодня по часовому поясу организации' }
+  responses:
+    Unauthenticated: { description: '`unauthenticated`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Forbidden: { description: '`forbidden`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+    Validation: { description: '`validation` / `password_weak`, `details.field`', content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } } }
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code: { type: string }
+            message: { type: string }
+            details: { type: object }
+    Role: { type: string, enum: [owner, admin, operator, analyst, employee] }
+    LiveStatus:
+      type: string
+      enum: [moving, at_stop, late, offline, idle, not_started, no_orders, finished, autoclosed]
+      description: 'В пути, на точке, отстаёт, нет связи, на смене без заказов, смена не начата, нет заказов, смена завершена, закрыта автоматически'
+    OrderStatus:
+      type: string
+      enum: [created, assigned, enroute, done, failed, cancelled]
+      description: 'Создан (без исполнителя), назначен, в пути, выполнен, не выполнен, отменён'
+    Me:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        name: { type: string }
+        initials: { type: string }
+        photo: { type: [string, 'null'] }
+        passwordChangedAt: { type: string, format: date-time }
+    OrgBrief:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        initials: { type: string }
+        color: { type: object, properties: { bg: { type: string }, fg: { type: string } } }
+        logo: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/Role' }
+        status: { type: string, enum: [active, removed] }
+    Session:
+      type: object
+      properties:
+        user: { $ref: '#/components/schemas/Me' }
+        orgs: { type: array, items: { $ref: '#/components/schemas/OrgBrief' } }
+    Work:
+      type: object
+      description: 'Рабочие настройки сотрудника. startBaseId/endBaseId = null — «Произвольное»'
+      properties:
+        shiftStart: { type: string, example: '08:00' }
+        shiftEnd: { type: string, example: '17:00' }
+        startBaseId: { type: [string, 'null'] }
+        endBaseId: { type: [string, 'null'] }
+    TrackingSettings:
+      type: object
+      properties:
+        trackRetentionDays: { type: integer, minimum: 1 }
+        autoCloseHours: { type: integer, minimum: 1, maximum: 24 }
+        defaultServiceMin: { type: integer, minimum: 0, maximum: 240 }
+    AlertSettings:
+      type: object
+      properties:
+        deviationM: { type: integer, minimum: 50 }
+        lateMin: { type: integer, minimum: 1 }
+        offlineMin: { type: integer, minimum: 1 }
+    NotificationSettings:
+      type: object
+      properties:
+        deviation: { type: boolean }
+        late: { type: boolean }
+        failed: { type: boolean }
+        autoclosed: { type: boolean }
+    City:
+      type: object
+      properties:
+        city: { type: string, example: Оренбург }
+        timezone: { type: string, example: Asia/Yekaterinburg }
+        offset: { type: integer, description: 'Смещение от UTC, мин', example: 300 }
+        lat: { type: number }
+        lng: { type: number }
+        label: { type: string, example: 'UTC+5, МСК+2' }
+    Org:
+      allOf:
+        - $ref: '#/components/schemas/OrgBrief'
+        - type: object
+          properties:
+            city: { type: string, example: Оренбург }
+            timezone: { type: string, description: 'IANA, определяется городом', example: Asia/Yekaterinburg }
+            utcOffsetMin: { type: integer, example: 300 }
+            center: { type: object, description: 'Центр города: на нём открывается пустая карта', properties: { lat: { type: number }, lng: { type: number } } }
+            owner: { type: object, properties: { id: { type: string }, name: { type: string } } }
+            defaults: { $ref: '#/components/schemas/Work' }
+            tracking: { $ref: '#/components/schemas/TrackingSettings' }
+            alerts: { $ref: '#/components/schemas/AlertSettings' }
+            notifications: { $ref: '#/components/schemas/NotificationSettings' }
+            permissions:
+              type: object
+              properties:
+                dispatch: { type: boolean, description: 'Заказы, распределение, маршруты' }
+                manageMembers: { type: boolean }
+                settings: { type: boolean }
+                deleteOrg: { type: boolean }
+                assignableRoles: { type: array, items: { $ref: '#/components/schemas/Role' } }
+    Base:
+      type: object
+      properties:
+        id: { type: string }
+        number: { type: integer }
+        name: { type: string }
+        address: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+        usedBy: { type: array, items: { type: object, properties: { id: { type: string }, name: { type: string }, start: { type: boolean }, end: { type: boolean } } } }
+    BaseInput:
+      type: object
+      required: [name, lat, lng]
+      properties:
+        name: { type: string }
+        address: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+    EmployeeBrief:
+      type: object
+      properties:
+        id: { type: string }
+        name: { type: string }
+        initials: { type: string }
+        photo: { type: [string, 'null'] }
+    Member:
+      type: object
+      properties:
+        userId: { type: string }
+        name: { type: string }
+        email: { type: string }
+        initials: { type: string }
+        photo: { type: [string, 'null'] }
+        role: { $ref: '#/components/schemas/Role' }
+        isMe: { type: boolean }
+        isOwner: { type: boolean }
+        manageable: { type: boolean, description: 'Можно менять текущему пользователю (роль ниже)' }
+        work: { $ref: '#/components/schemas/Work' }
+        shift:
+          type: object
+          description: 'Для колонки «Смена»: идущая смена, иначе ближайшая (черновик или «К выполнению»), иначе нет смен'
+          properties:
+            state: { type: string, enum: [active, offline, upcoming, none] }
+            shift: { oneOf: [{ $ref: '#/components/schemas/ShiftBrief' }, { type: 'null' }] }
+            date: { type: string, format: date }
+            from: { type: string }
+            to: { type: string }
+            since: { type: [string, 'null'], format: date-time }
+            autoclosedYesterday: { type: boolean }
+    Invitation:
+      type: object
+      properties:
+        id: { type: string }
+        email: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        work: { $ref: '#/components/schemas/Work' }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+        status: { type: string, enum: [pending, expired] }
+    GeoResult:
+      type: object
+      properties:
+        label: { type: string, example: 'улица Ленина, 45' }
+        short: { type: string, example: 'ул. Ленина, 45' }
+        district: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+    OrderInput:
+      type: object
+      properties:
+        date: { type: string, format: date }
+        address: { type: string, description: 'Подпись адреса; для точки на карте — ориентир' }
+        point: { type: boolean, description: 'Место задано точкой на карте, а не адресом' }
+        addressExtra: { type: [string, 'null'], description: 'Квартира, подъезд, офис' }
+        lat: { type: number }
+        lng: { type: number }
+        windowFrom: { type: [string, 'null'], example: '14:00' }
+        windowTo: { type: [string, 'null'], example: '15:00' }
+        exact: { type: boolean, description: 'Точное время: windowFrom = windowTo' }
+        serviceMin: { type: integer, description: 'Время на точке, мин' }
+        comment: { type: [string, 'null'] }
+        shiftId: { type: [string, 'null'], description: 'Смена того же дня; null — «Без смены»' }
+        repeatOf: { type: string, description: 'Повторный заказ: id исходного' }
+    Order:
+      type: object
+      properties:
+        id: { type: string }
+        number: { type: integer, description: 'Номер в пределах дня' }
+        date: { type: string, format: date }
+        address: { type: string }
+        addressExtra: { type: [string, 'null'] }
+        point: { type: boolean }
+        lat: { type: number }
+        lng: { type: number }
+        windowFrom: { type: [string, 'null'] }
+        windowTo: { type: [string, 'null'] }
+        exact: { type: boolean }
+        serviceMin: { type: integer }
+        comment: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        shift: { oneOf: [{ $ref: '#/components/schemas/ShiftBrief' }, { type: 'null' }], description: 'null — заказ без смены' }
+        inRoute: { type: boolean, description: 'Входит в последний расчёт маршрута смены (false — добавлен после расчёта)' }
+        seq: { type: [integer, 'null'], description: 'Порядковый номер в маршруте смены' }
+        plannedArrival: { type: [string, 'null'], description: 'Время прибытия по плану на момент построения' }
+        eta: { type: [string, 'null'], description: 'Текущий прогноз времени прибытия' }
+        lateMin: { type: integer, description: 'Прогноз опоздания к окну' }
+        arrivedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        failReason: { type: [string, 'null'] }
+        failComment: { type: [string, 'null'] }
+        failPhoto: { type: [string, 'null'] }
+        cancelReason: { type: [string, 'null'] }
+        cancelledAt: { type: [string, 'null'], format: date-time }
+        cancelledBy: { type: [string, 'null'] }
+        createdAt: { type: string, format: date-time }
+        history:
+          type: array
+          description: Только в GET /orders/{id}
+          items: { type: object, properties: { at: { type: string, format: date-time }, title: { type: string }, subtitle: { type: string }, kind: { type: string } } }
+    Endpoint:
+      type: object
+      properties:
+        kind: { type: string, enum: [base, free] }
+        baseId: { type: [string, 'null'] }
+        label: { type: string, example: 'База 1' }
+        name: { type: string }
+        address: { type: string }
+        lat: { type: number }
+        lng: { type: number }
+    UpcomingStop:
+      type: object
+      properties:
+        orderId: { type: string }
+        number: { type: integer }
+        seq: { type: integer }
+        address: { type: string }
+        eta: { type: string }
+        windowFrom: { type: [string, 'null'] }
+        windowTo: { type: [string, 'null'] }
+        exact: { type: boolean }
+        lateMin: { type: integer }
+    LiveItem:
+      type: object
+      description: Смена в живом виде (карта, список смен, страница смены)
+      properties:
+        shift: { $ref: '#/components/schemas/ShiftBrief' }
+        shiftId: { type: string }
+        number: { type: integer }
+        name: { type: [string, 'null'] }
+        shiftStatus: { $ref: '#/components/schemas/ShiftStatus' }
+        stale: { type: boolean, description: 'Маршрут устарел' }
+        employee: { oneOf: [{ $ref: '#/components/schemas/EmployeeBrief' }, { type: 'null' }], description: 'Исполнитель; у черновика может отсутствовать' }
+        shiftStart: { type: string }
+        shiftEnd: { type: string }
+        status: { $ref: '#/components/schemas/LiveStatus' }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        position: { type: [object, 'null'], properties: { lat: { type: number }, lng: { type: number }, at: { type: string, format: date-time } } }
+        lastSeenAt: { type: [string, 'null'], format: date-time }
+        atStopSince: { type: [string, 'null'], format: date-time }
+        next: { oneOf: [{ $ref: '#/components/schemas/UpcomingStop' }, { type: 'null' }] }
+        upcoming: { type: array, items: { $ref: '#/components/schemas/UpcomingStop' } }
+        behindMin: { type: integer, description: 'Отставание от плана' }
+        deviationM: { type: [integer, 'null'], description: 'Текущее отклонение от плановой линии' }
+        done: { type: integer }
+        failed: { type: integer }
+        total: { type: integer }
+        start: { $ref: '#/components/schemas/Endpoint' }
+        end: { $ref: '#/components/schemas/Endpoint' }
+        endEta: { type: [string, 'null'], description: 'Время прибытия на базу конца смены, если конец смены — база' }
+        date: { type: string, format: date }
+        serverOffsetMin: { type: integer, description: 'Смещение часового пояса организации, мин' }
+    LiveSnapshot:
+      type: object
+      properties:
+        serverTime: { type: string, format: date-time }
+        date: { type: string, format: date, description: 'Сегодня по часовому поясу организации' }
+        localTime: { type: string }
+        serverOffsetMin: { type: integer }
+        shiftsToday: { type: integer, description: 'Смен сегодня без отменённых' }
+        readyToday: { type: integer, description: 'Смен «К выполнению» сегодня' }
+        nextStart: { type: [string, 'null'], description: 'Начало ближайшей смены «К выполнению»' }
+        items: { type: array, description: 'Только смены «Идёт»', items: { $ref: '#/components/schemas/LiveItem' } }
+        alerts: { type: array, items: { $ref: '#/components/schemas/Alert' } }
+    Alert:
+      type: object
+      properties:
+        id: { type: string }
+        orgId: { type: string }
+        kind: { type: string, enum: [deviation, late, failed, autoclosed] }
+        userId: { type: string }
+        shiftId: { type: string }
+        orderId: { type: string }
+        at: { type: string, format: date-time }
+        title: { type: string }
+        text: { type: string }
+        ack: { type: boolean }
+    ShiftStatus:
+      type: string
+      enum: [draft, ready, active, done, cancelled]
+      description: 'Черновик → К выполнению → Идёт → Завершена; Отменена. Сотрудник видит смену начиная с «К выполнению».'
+    ShiftBrief:
+      type: object
+      properties:
+        id: { type: string }
+        number: { type: integer, description: 'Сквозной номер смены в организации («Смена № N»)' }
+        name: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/ShiftStatus' }
+        date: { type: string, format: date }
+        employee: { oneOf: [{ $ref: '#/components/schemas/EmployeeBrief' }, { type: 'null' }] }
+    ShiftParams:
+      type: object
+      description: 'Параметры смены для расчёта маршрута. Копируются из профиля сотрудника и редактируются.'
+      properties:
+        shiftStart: { type: string, example: '09:00' }
+        shiftEnd: { type: string, example: '18:00' }
+        startBaseId: { type: [string, 'null'], description: 'null — «Произвольное» (где нажал «Начать смену»)' }
+        endBaseId: { type: [string, 'null'], description: 'null — «Произвольное» (маршрут заканчивается на последнем заказе)' }
+    ShiftListItem:
+      allOf:
+        - $ref: '#/components/schemas/LiveItem'
+        - type: object
+          properties:
+            id: { type: string }
+            status: { $ref: '#/components/schemas/ShiftStatus' }
+            live: { $ref: '#/components/schemas/LiveStatus' }
+            routeState: { type: string, enum: [empty, not_calculated, stale, ok] }
+            staleReason: { type: [string, 'null'], example: 'Добавлен заказ № 49' }
+            calculatedAt: { type: [string, 'null'], format: date-time }
+            sentAt: { type: [string, 'null'], format: date-time }
+            createdAt: { type: string, format: date-time }
+            traveledM: { type: integer }
+            lateCount: { type: integer }
+            unrouted: { type: integer, description: 'Заказов добавлено после расчёта' }
+    ShiftDetail:
+      allOf:
+        - $ref: '#/components/schemas/ShiftListItem'
+        - type: object
+          properties:
+            params: { $ref: '#/components/schemas/ShiftParams' }
+            profile: { oneOf: [{ $ref: '#/components/schemas/Work' }, { type: 'null' }], description: 'Профиль исполнителя — чтобы показать расхождение с параметрами смены' }
+            createdBy: { type: [string, 'null'] }
+            cancelledAt: { type: [string, 'null'], format: date-time }
+            endpoints:
+              type: object
+              properties:
+                start: { $ref: '#/components/schemas/Endpoint' }
+                end: { $ref: '#/components/schemas/Endpoint' }
+            startPoint: { type: [object, 'null'], properties: { lat: { type: number }, lng: { type: number }, at: { type: string } } }
+            stops:
+              type: array
+              items:
+                type: object
+                properties:
+                  orderId: { type: string }
+                  number: { type: integer }
+                  seq: { type: [integer, 'null'] }
+                  inRoute: { type: boolean, description: 'false — добавлен после расчёта, «Ещё не в маршруте»' }
+                  address: { type: string }
+                  addressExtra: { type: [string, 'null'] }
+                  lat: { type: number }
+                  lng: { type: number }
+                  windowFrom: { type: [string, 'null'] }
+                  windowTo: { type: [string, 'null'] }
+                  exact: { type: boolean }
+                  status: { $ref: '#/components/schemas/OrderStatus' }
+                  comment: { type: [string, 'null'] }
+                  plannedArrival: { type: [string, 'null'] }
+                  eta: { type: [string, 'null'] }
+                  lateMin: { type: integer }
+                  completedAt: { type: [string, 'null'] }
+                  failReason: { type: [string, 'null'] }
+                  isNext: { type: boolean }
+                  atStop: { type: boolean }
+            plan: { type: array, description: 'Оставшаяся плановая линия [[lat,lng],…] от текущей позиции (у неначатой — от начала)', items: { type: array, items: { type: number } } }
+            planFull: { type: array, description: 'Плановая линия всего дня', items: { type: array, items: { type: number } } }
+            track: { type: array, description: 'Пройденный путь [[t(ms), lat, lng],…], точка раз в 15 с', items: { type: array, items: { type: number } } }
+            gaps: { type: array, items: { type: object, properties: { from: { type: string }, to: { type: [string, 'null'] } } } }
+            deviations:
+              type: array
+              items: { type: object, properties: { id: { type: string }, from: { type: string }, to: { type: [string, 'null'] }, maxM: { type: integer }, path: { type: array, items: { type: array, items: { type: number } } }, acknowledged: { type: boolean } } }
+            stats:
+              type: object
+              properties:
+                traveledM: { type: integer }
+                remainingM: { type: integer }
+                planM: { type: integer }
+                planMin: { type: integer }
+                planEnd: { type: [string, 'null'], description: 'Когда закончит по расчёту' }
+                lateCount: { type: integer }
+                lateMaxMin: { type: integer }
+                shiftMin: { type: [integer, 'null'] }
+                offlineMin: { type: [integer, 'null'] }
+            timeline: { type: object, properties: { from: { type: string }, to: { type: string }, now: { type: [string, 'null'] } } }
+
+    AppShiftBrief:
+      type: object
+      properties:
+        id: { type: string }
+        orgId: { type: string }
+        orgName: { type: string }
+        number: { type: integer }
+        name: { type: [string, 'null'] }
+        date: { type: string, format: date }
+        status: { $ref: '#/components/schemas/ShiftStatus' }
+        shiftStart: { type: string, example: '09:00' }
+        shiftEnd: { type: string, example: '18:00' }
+        stops: { type: integer, description: 'Заказов в смене (без отменённых)' }
+        closed: { type: integer, description: 'Из них закрыто (выполнено или не выполнено)' }
+        timezone: { type: string, example: Asia/Yekaterinburg }
+        today: { type: string, format: date, description: 'Сегодня по поясу организации' }
+        start: { $ref: '#/components/schemas/Endpoint' }
+        end: { $ref: '#/components/schemas/Endpoint' }
+    AppStop:
+      type: object
+      properties:
+        orderId: { type: string }
+        number: { type: integer }
+        seq: { type: [integer, 'null'] }
+        address: { type: string }
+        addressExtra: { type: [string, 'null'] }
+        lat: { type: number }
+        lng: { type: number }
+        windowFrom: { type: [string, 'null'] }
+        windowTo: { type: [string, 'null'] }
+        exact: { type: boolean }
+        serviceMin: { type: integer }
+        comment: { type: [string, 'null'] }
+        status: { $ref: '#/components/schemas/OrderStatus' }
+        eta: { type: [string, 'null'], description: 'Время прибытия, HH:MM' }
+        lateMin: { type: integer }
+        arrivedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        failReason: { type: [string, 'null'] }
+        resultComment: { type: [string, 'null'], description: 'Комментарий сотрудника к отметке' }
+        hasPhoto: { type: boolean }
+        cancelReason: { type: [string, 'null'], description: 'Отменённые заказы остаются в списке (зачёркнутые, только чтение)' }
+        cancelledAt: { type: [string, 'null'], format: date-time }
+    AppShift:
+      type: object
+      properties:
+        id: { type: string }
+        orgId: { type: string }
+        orgName: { type: string }
+        number: { type: integer }
+        name: { type: [string, 'null'] }
+        date: { type: string, format: date }
+        status: { $ref: '#/components/schemas/ShiftStatus' }
+        shiftStart: { type: string }
+        shiftEnd: { type: string }
+        start: { $ref: '#/components/schemas/Endpoint' }
+        end: { $ref: '#/components/schemas/Endpoint' }
+        startedAt: { type: [string, 'null'], format: date-time }
+        endedAt: { type: [string, 'null'], format: date-time }
+        autoClosed: { type: boolean }
+        stale: { type: boolean, description: 'Маршрут устарел — нужен пересчёт' }
+        stops: { type: array, items: { $ref: '#/components/schemas/AppStop' } }
+        route: { type: array, description: 'Оставшаяся линия маршрута по дорогам [[lat, lng], …] (для MapLibre переворачивать)', items: { type: array, items: { type: number } } }
+        routeM: { type: integer, description: 'Длина линии маршрута, м' }
+        durationMin: { type: integer }
+        routeVersion: { type: [string, 'null'], format: date-time, description: 'Когда маршрут посчитан — меняется при пересчёте' }
+        remainingM: { type: integer }
+        endEta: { type: [string, 'null'] }
+        serverTime: { type: string, format: date-time }
+        shiftEndAt: { type: string, format: date-time }
+        autoCloseAt: { type: string, format: date-time, description: 'Когда сервер закроет смену сам' }
+        org:
+          type: object
+          properties:
+            trackRetentionDays: { type: integer }
+            autoCloseHours: { type: integer }
+            timezone: { type: string }
+        tracking:
+          type: object
+          properties:
+            intervalSec: { type: integer, example: 15 }
+            minDistanceM: { type: integer }
+
+security:
+  - cookie: []
