@@ -1,6 +1,6 @@
 .env
 data/
-database/backups/
+services/postgres/backups/
 node_modules/
 dist/
 *.log
