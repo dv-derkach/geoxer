@@ -17,7 +17,7 @@ type Config struct {
 	PublicURL   string // адрес сервера для ссылок в письмах, например https://geo.sevpochta.ru
 	ServerName  string // название на экране входа
 
-	OpenRegistration bool // можно ли регистрировать новые организации
+	AllowRegistration bool // можно ли регистрировать новые организации
 
 	GraphPath  string // граф дорог (osm-build-graph); пусто или нет файла — расстояния по прямой
 	MapDir     string // папка карты: region.pmtiles, fonts/, необязательный style.json (раздаётся на /map/)
@@ -68,18 +68,18 @@ func envBool(k string, def bool) bool {
 // Load читает настройки из окружения (GEOXER_*, SMTP_*, DATABASE_URL).
 func Load() (Config, error) {
 	c := Config{
-		Addr:             env("GEOXER_ADDR", ":8080"),
-		DatabaseURL:      env("DATABASE_URL", "postgres://geoxer:geoxer@localhost:5432/geoxer?sslmode=disable"),
-		PublicURL:        strings.TrimRight(env("GEOXER_PUBLIC_URL", "http://localhost:5173"), "/"),
-		ServerName:       env("GEOXER_SERVER_NAME", "Geoxer"),
-		OpenRegistration: envBool("GEOXER_OPEN_REGISTRATION", true),
-		GraphPath:        env("GEOXER_GRAPH", "../../data/graph.bin"),
-		MapDir:           env("GEOXER_MAP_DIR", "../../data/map"),
-		PhotonURL:        strings.TrimRight(env("GEOXER_PHOTON_URL", "http://localhost:2322"), "/"),
-		Demo:             envBool("GEOXER_DEMO", false),
-		DemoStart:        env("GEOXER_DEMO_START", "11:20"),
-		CookieSecure:     envBool("GEOXER_COOKIE_SECURE", false),
-		SessionTTL:       30 * 24 * time.Hour,
+		Addr:              env("GEOXER_ADDR", ":8080"),
+		DatabaseURL:       env("DATABASE_URL", "postgres://geoxer:geoxer@localhost:5432/geoxer?sslmode=disable"),
+		PublicURL:         strings.TrimRight(env("GEOXER_PUBLIC_URL", "http://localhost:5173"), "/"),
+		ServerName:        env("GEOXER_SERVER_NAME", "Geoxer"),
+		AllowRegistration: envBool("GEOXER_ALLOW_REGISTRATION", true),
+		GraphPath:         env("GEOXER_GRAPH", "../../data/graph.bin"),
+		MapDir:            env("GEOXER_MAP_DIR", "../../data/map"),
+		PhotonURL:         strings.TrimRight(env("GEOXER_PHOTON_URL", "http://localhost:2322"), "/"),
+		Demo:              envBool("GEOXER_DEMO", false),
+		DemoStart:         env("GEOXER_DEMO_START", "11:20"),
+		CookieSecure:      envBool("GEOXER_COOKIE_SECURE", false),
+		SessionTTL:        30 * 24 * time.Hour,
 		SMTP: SMTP{
 			Host:     env("SMTP_HOST", ""),
 			User:     env("SMTP_USER", ""),

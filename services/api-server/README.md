@@ -80,7 +80,7 @@ cd ../../web && npm run dev                                   # панель н�
 | `GEOXER_PUBLIC_URL` | `http://localhost:5173` | адрес панели для ссылок в письмах и для приложения (в Compose — `http://localhost:8000`) |
 | `GEOXER_API_PORT` | `8080` | только Compose: порт API на машине |
 | `GEOXER_SERVER_NAME` | `Geoxer` | название на экране входа |
-| `GEOXER_OPEN_REGISTRATION` | `true` | можно ли регистрировать организации |
+| `GEOXER_ALLOW_REGISTRATION` | `true` | можно ли регистрировать организации |
 | `GEOXER_GRAPH` | `../../data/graph.bin` (в Compose `/data/graph.bin`) | граф дорог |
 | `GEOXER_MAP_DIR` | `../../data/map` (в Compose `/data/map`) | карта для `/map/`: `region.pmtiles`, `fonts/`, необязательный `style.json` |
 | `GEOXER_PHOTON_URL` | `http://localhost:2322` | геокодер |

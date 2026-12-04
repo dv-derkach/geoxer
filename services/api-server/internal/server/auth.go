@@ -88,7 +88,7 @@ func activeMemberships(orgs []M) []M {
 
 func (s *Server) hServer(c *reqCtx) any {
 	return M{"name": s.cfg.ServerName, "version": Version, "host": s.cfg.Host(), "time": isoT(c.now), "cities": geo.Cities,
-		"registration": s.cfg.OpenRegistration, "demo": s.cfg.Demo, "devMailbox": s.cfg.Demo && !s.cfg.SMTP.Configured()}
+		"registration": s.cfg.AllowRegistration, "demo": s.cfg.Demo, "devMailbox": s.cfg.Demo && !s.cfg.SMTP.Configured()}
 }
 
 func (s *Server) hLogin(c *reqCtx) any {
@@ -235,7 +235,7 @@ func (s *Server) hCheckName(c *reqCtx) any {
 }
 
 func (s *Server) hRegister(c *reqCtx) any {
-	if !s.cfg.OpenRegistration {
+	if !s.cfg.AllowRegistration {
 		fail(403, "registration_closed", "Регистрация организаций на этом сервере закрыта")
 	}
 	orgName := strings.TrimSpace(c.body.Str("orgName"))
